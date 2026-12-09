@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>judgebot — Beacon support</title>
+<style>
+  :root { --bg:#f6f5f2; --panel:#fff; --ink:#1d1d1b; --muted:#6b6a66; --line:#e3e1db;
+          --accent:#2f5d50; --accent-ink:#fff; --user:#e8efe9; --warn:#8a5a00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; gap:12px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  header input { width:160px; }
+  input, textarea, button { font:inherit; }
+  input, textarea { border:1px solid var(--line); border-radius:6px; padding:6px 8px; background:#fff; }
+  button { border:1px solid var(--line); background:#fff; border-radius:6px; padding:6px 12px; cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--accent-ink); border-color:var(--accent); }
+  button:disabled { opacity:.5; cursor:default; }
+  .spacer { flex:1; }
+  a { color:var(--accent); }
+  main { max-width:780px; margin:0 auto; padding:20px; }
+  #log { display:flex; flex-direction:column; gap:12px; min-height:50vh; }
+  .msg { padding:10px 14px; border-radius:10px; max-width:85%; white-space:pre-wrap; }
+  .msg.user { align-self:flex-end; background:var(--user); }
+  .msg.assistant { align-self:flex-start; background:var(--panel); border:1px solid var(--line); }
+  .meta { font-size:12px; color:var(--muted); margin-top:6px; }
+  .meta button { font-size:12px; padding:2px 8px; }
+  details pre { font-size:12px; background:#fbfaf7; border:1px solid var(--line); padding:8px; border-radius:6px; overflow:auto; white-space:pre-wrap; }
+  form#composer { display:flex; gap:8px; margin-top:16px; }
+  form#composer textarea { flex:1; resize:vertical; min-height:44px; }
+  .survey { align-self:stretch; border:1px solid var(--accent); border-radius:10px; padding:14px; background:#fff; }
+  .survey h3 { margin:0 0 8px; font-size:15px; }
+  .survey .row { margin:8px 0; display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  .survey .opt.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+  .survey textarea { width:100%; min-height:50px; }
+  .note { color:var(--muted); font-size:13px; }
+  .err { color:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Beacon support</h1>
+  <label>User <input id="user" placeholder="user id"></label>
+  <button id="newSession">New session</button>
+  <button id="endSession" disabled>End session</button>
+  <span class="spacer"></span>
+  <button id="gradeNow" title="Run the judge on new turns now">Grade now</button>
+  <a href="/api/report" target="_blank">Report</a>
+</header>
+<main>
+  <p class="note" id="status">Pick a user id and start a session. Ask about setup, resets, guest Wi-Fi, parental controls, firmware or slow speeds.</p>
+  <div id="log"></div>
+  <form id="composer">
+    <textarea id="input" placeholder="Ask a question…" disabled></textarea>
+    <button class="primary" id="send" disabled>Send</button>
+  </form>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let sessionId = null;
+
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} },
+};
+$("user").value = store.get("judgebot.user") || "user-" + Math.random().toString(36).slice(2, 7);
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(typeof data.detail === "string" ? data.detail : r.statusText); e.data = data; e.status = r.status; throw e; }
+  return data;
+}
+
+function setStatus(t, err) { $("status").textContent = t; $("status").className = err ? "note err" : "note"; }
+function setActive(on) { $("input").disabled = $("send").disabled = $("endSession").disabled = !on; }
+
+function addMsg(role, text, extra) {
+  const d = document.createElement("div");
+  d.className = "msg " + role;
+  d.textContent = text;
+  if (extra) d.appendChild(extra);
+  $("log").appendChild(d);
+  d.scrollIntoView({block: "end"});
+  return d;
+}
+
+function inspector(msg, traceId) {
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const det = document.createElement("details");
+  const sum = document.createElement("summary");
+  sum.textContent = "trace & judgment";
+  det.appendChild(sum);
+  const pre = document.createElement("pre");
+  det.appendChild(pre);
+  det.addEventListener("toggle", async () => {
+    if (!det.open) return;
+    pre.textContent = "loading…";
+    const [t, j] = await Promise.all([api("/api/traces/" + traceId), api(`/api/messages/${msg.id}/judgments`)]);
+    const spans = t.spans.map(s => {
+      let line = `[${s.kind}] ${s.name}  ${s.latency_ms}ms` + (s.tokens_in != null ? `  tok ${s.tokens_in}/${s.tokens_out}` : "") + (s.error ? `  ERROR ${s.error}` : "");
+      if (s.kind === "retrieval") line += "\n   " + (s.output?.docs || []).map(d => `${d.id} (${d.score})`).join(", ");
+      return line;
+    }).join("\n");
+    const jd = j.judgments[0];
+    const judged = jd ? `\n\nJUDGE ${jd.judge_model}: overall ${jd.overall}, resolved ${jd.resolved}\n${JSON.stringify(jd.scores)}\n${jd.rationale}`
+                      : "\n\nNot graded yet — the judge runs in the background (or click Grade now).";
+    pre.textContent = spans + judged;
+  });
+  meta.appendChild(det);
+  return meta;
+}
+
+function showSurvey(sv) {
+  if (!sv || sv.status !== "pending" || document.querySelector(`[data-survey="${sv.id}"]`)) return;
+  const box = document.createElement("div");
+  box.className = "survey"; box.dataset.survey = sv.id;
+  const ans = { answered: null, rating: null };
+  box.innerHTML = `<h3>Quick question about this conversation</h3>`;
+  const q1 = document.createElement("div"); q1.className = "row"; q1.append("Did we answer your question? ");
+  ["yes", "partly", "no"].forEach(v => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "opt"; b.textContent = v;
+    b.onclick = () => { ans.answered = v; q1.querySelectorAll(".opt").forEach(x => x.classList.toggle("on", x === b)); };
+    q1.appendChild(b);
+  });
+  const q2 = document.createElement("div"); q2.className = "row"; q2.append("Rating ");
+  [1, 2, 3, 4, 5].forEach(v => {
+    const b = document.createElement("button"); b.type = "button"; b.className = "opt"; b.textContent = v;
+    b.onclick = () => { ans.rating = v; q2.querySelectorAll(".opt").forEach(x => x.classList.toggle("on", x === b)); };
+    q2.appendChild(b);
+  });
+  const c = document.createElement("textarea"); c.placeholder = "Anything we could have done better? (optional)";
+  const actions = document.createElement("div"); actions.className = "row";
+  const submit = document.createElement("button"); submit.className = "primary"; submit.type = "button"; submit.textContent = "Submit";
+  const dismiss = document.createElement("button"); dismiss.type = "button"; dismiss.textContent = "Not now";
+  submit.onclick = async () => {
+    if (!ans.answered || !ans.rating) { setStatus("Pick an answer and a rating first.", true); return; }
+    await api(`/api/surveys/${sv.id}/response`, { ...ans, comment: c.value || null });
+    box.innerHTML = `<span class="note">Thanks — that helps us improve.</span>`;
+  };
+  dismiss.onclick = async () => { await api(`/api/surveys/${sv.id}/dismiss`, {}); box.remove(); };
+  actions.append(submit, dismiss);
+  box.append(q1, q2, c, actions);
+  $("log").appendChild(box);
+  box.scrollIntoView({block: "end"});
+}
+
+$("newSession").onclick = async () => {
+  const user = $("user").value.trim();
+  if (!user) return setStatus("Enter a user id.", true);
+  store.set("judgebot.user", user);
+  const { session } = await api("/api/sessions", { user_id: user });
+  sessionId = session.id;
+  $("log").innerHTML = "";
+  setActive(true);
+  setStatus(`Session ${sessionId.slice(0, 8)} for ${user}.`);
+  $("input").focus();
+};
+
+$("endSession").onclick = async () => {
+  const { survey } = await api(`/api/sessions/${sessionId}/end`, {});
+  setActive(false);
+  setStatus("Session ended. Start a new one to keep chatting.");
+  showSurvey(survey);
+};
+
+$("gradeNow").onclick = async () => {
+  const r = await api("/api/admin/grade", {});
+  setStatus(`Judge graded ${r.graded} turn(s)` + (r.failed ? `, ${r.failed} failed` : "") + ".");
+};
+
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  const text = $("input").value.trim();
+  if (!text || !sessionId) return;
+  $("input").value = "";
+  addMsg("user", text);
+  $("send").disabled = true;
+  try {
+    const r = await api(`/api/sessions/${sessionId}/messages`, { content: text });
+    addMsg("assistant", r.reply.content, inspector(r.reply, r.trace_id));
+    showSurvey(r.survey);
+  } catch (err) {
+    if (err.status === 409) { setActive(false); setStatus("This session timed out. Start a new one.", true); showSurvey(err.data?.detail?.survey); }
+    else setStatus("Error: " + err.message, true);
+  } finally { if (!$("input").disabled) $("send").disabled = false; }
+};
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("composer").requestSubmit(); } });
+</script>
+</body>
+</html>
