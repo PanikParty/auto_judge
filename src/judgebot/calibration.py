@@ -70,6 +70,7 @@ def build_report(
         " ORDER BY s.created_at"
     )
     pairs = []
+    pairs_pending = 0
     for s in surveys:
         turns = json.loads(s["covers_turns"])
         msgs = store.all(
@@ -82,8 +83,16 @@ def build_report(
             j = store.judgments_for(m["id"], rubric_version)
             if j:
                 js.append(j[0])
-        if not js:
-            continue  # not graded yet
+        if not turns:
+            continue  # malformed/legacy row with nothing to compare
+        if len(js) < len(turns):
+            # The user answered about the whole covered conversation. Aggregating
+            # a subset would compare their whole-conversation verdict against a
+            # partial judge prediction (and could emit a spurious `yes` agreement
+            # from the one turn that happened to be graded first). Wait until the
+            # background grader has caught up.
+            pairs_pending += 1
+            continue
         if aggregate == "last":
             j_res, j_overall = js[-1]["resolved"], js[-1]["overall"]
         else:
@@ -148,6 +157,7 @@ def build_report(
         },
         "agreement": {
             "pairs": len(pairs),
+            "pairs_pending": pairs_pending,
             "resolved_exact": round(
                 sum(p["judge_resolved"] == p["user_answered"] for p in pairs) / len(pairs), 3
             ) if pairs else None,
@@ -179,7 +189,8 @@ def format_report(r: dict[str, Any], max_disagreements: int = 10) -> str:
         f"(response rate {s['response_rate']}), mean rating {s['mean_rating']}",
         f"User answered: {s['user_answered_dist']}",
         "",
-        f"Judge vs user on {a['pairs']} surveys:",
+        f"Judge vs user on {a['pairs']} surveys"
+        f" ({a['pairs_pending']} awaiting full grading):",
         f"  resolved exact agreement {a['resolved_exact']}   Cohen's kappa {a['resolved_kappa']}",
         f"  Spearman(judge overall, user rating) {a['overall_vs_rating_spearman']}",
         "",
