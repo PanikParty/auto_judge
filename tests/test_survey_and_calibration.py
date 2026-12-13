@@ -127,6 +127,30 @@ def test_ungraded_surveys_are_skipped(components):
     assert build_report(c.store)["agreement"]["pairs"] == 0
 
 
+def test_partially_graded_surveys_wait_for_all_covered_turns(components):
+    c = components
+    s = c.store.create_session("u1", now=T0)
+    sv = _turns(c, s["id"], 3)
+    assert sv is not None
+    assert sv["covers_turns"] == [1, 3, 5]
+    c.policy.respond(sv["id"], "yes", 5, now=T0 + 5)
+    msgs = [m for m in c.store.history(s["id"]) if m["role"] == "assistant"]
+
+    # One of three covered turns is not enough: the user rated the whole
+    # conversation, so a partial aggregate would manufacture an agreement pair.
+    c.judge.grade_message(msgs[0]["id"])
+    rep = build_report(c.store)
+    assert rep["agreement"]["pairs"] == 0
+    assert rep["agreement"]["pairs_pending"] == 1
+    assert rep["agreement"]["resolved_exact"] is None
+
+    for m in msgs[1:]:
+        c.judge.grade_message(m["id"])
+    rep = build_report(c.store)
+    assert rep["agreement"]["pairs"] == 1
+    assert rep["agreement"]["pairs_pending"] == 0
+
+
 def test_simulation_end_to_end(components):
     c = components
     stats = run_simulation(c, users=15, seed=3)

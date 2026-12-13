@@ -115,7 +115,12 @@ assistant turns it is about, so the answer can be joined to judgments.
 ## Calibration
 
 For each answered survey, take the judge's judgments for the covered turns and
-aggregate (`resolved`: worst-case across turns; `overall`: mean). Report:
+aggregate (`resolved`: worst-case across turns; `overall`: mean). A survey is
+only paired once **every** covered turn has a successful judgment: the user
+rated the whole conversation, so a partially graded aggregate would compare
+their verdict against a subset of the judge's. Surveys still waiting on the
+grader are excluded from `agreement.pairs` and counted in
+`agreement.pairs_pending`. Report:
 
 - **Resolved agreement**: exact-match rate and a 3×3 confusion matrix (judge vs user)
 - **Cohen's kappa** on `resolved`
