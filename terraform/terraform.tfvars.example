@@ -1,0 +1,26 @@
+# Copy this file to terraform.tfvars (gitignored) or pass variables via CLI.
+# Do not put API keys in any .tfvars file.
+name = "judgebot-model-proxy"
+aws_region = "us-east-1"
+model_provider = "kimi"
+model_allowlist = [
+  "kimi-k2.6",
+  "kimi-k2.7-code",
+  "kimi-k3",
+  "kimi-k3.1-pro",
+]
+
+create_ec2_role = true
+ec2_role_name   = "judgebot-model-client"
+
+log_retention_days        = 14
+reserved_concurrency      = 2
+provider_timeout_seconds  = 30
+lambda_timeout_seconds    = 35
+secret_cache_ttl_seconds  = 300
+
+tags = {
+  Project     = "auto_judge"
+  Environment = "prod"
+  ManagedBy   = "terraform"
+}
