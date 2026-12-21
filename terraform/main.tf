@@ -11,10 +11,16 @@ locals {
     Application = "auto_judge"
     ManagedBy   = "terraform"
   })
+  lambda_execution_role_arn = var.create_lambda_role ? aws_iam_role.lambda[0].arn : var.lambda_execution_role_arn
+  ec2_instance_profile_name = var.create_ec2_role ? aws_iam_instance_profile.ec2_client[0].name : var.ec2_instance_profile_name
+  ec2_role_arn              = var.create_ec2_role ? aws_iam_role.ec2_client[0].arn : var.ec2_role_arn
+  has_ec2_role              = local.ec2_role_arn != ""
 }
 
 # KMS key for the Secrets Manager secret. The key policy enables IAM delegation
-# to this account; identity policies below grant the least-privilege key usage.
+# to this account; the Lambda execution identity policy grants least-privilege
+# key usage after the role is created. Keeping the role ARN out of the key
+# policy avoids a circular dependency when IAM is bootstrapped separately.
 resource "aws_kms_key" "model_secret" {
   description             = "Encrypts ${var.secret_name} for the auto_judge model proxy"
   enable_key_rotation     = true
@@ -30,18 +36,6 @@ resource "aws_kms_key" "model_secret" {
         Principal = { AWS = "arn:${local.partition}:iam::${local.account_id}:root" }
         Action    = "kms:*"
         Resource  = "*"
-      },
-      {
-        Sid       = "AllowLambdaSecretDecryption"
-        Effect    = "Allow"
-        Principal = { AWS = aws_iam_role.lambda.arn }
-        Action    = ["kms:Decrypt", "kms:DescribeKey"]
-        Resource  = "*"
-        Condition = {
-          StringEquals = {
-            "kms:ViaService" = "secretsmanager.${local.region}.amazonaws.com"
-          }
-        }
       }
     ]
   })
@@ -56,7 +50,7 @@ resource "aws_kms_alias" "model_secret" {
 # the API key is created/rotated out-of-band and never enters Terraform state.
 resource "aws_secretsmanager_secret" "model" {
   name                    = var.secret_name
-  description             = "Anthropic API key for the auto_judge Lambda model proxy"
+  description             = "Provider API key for the auto_judge Lambda model proxy"
   kms_key_id              = aws_kms_key.model_secret.arn
   recovery_window_in_days = var.secret_recovery_window_days
   tags                    = local.common_tags
@@ -79,7 +73,7 @@ data "archive_file" "proxy" {
 resource "aws_lambda_function" "proxy" {
   function_name    = var.name
   description      = "Auto-judge model proxy; provider key remains in Secrets Manager"
-  role             = aws_iam_role.lambda.arn
+  role             = local.lambda_execution_role_arn
   runtime          = "python3.12"
   handler          = "proxy.handler"
   filename         = data.archive_file.proxy.output_path
@@ -109,7 +103,7 @@ resource "aws_lambda_function" "proxy" {
 
   tags = local.common_tags
 
-  depends_on = [aws_cloudwatch_log_group.proxy, aws_iam_role_policy.lambda]
+  depends_on = [aws_cloudwatch_log_group.proxy]
 
   lifecycle {
     precondition {
@@ -120,12 +114,12 @@ resource "aws_lambda_function" "proxy" {
 }
 
 resource "aws_lambda_permission" "ec2_client" {
-  count = var.create_ec2_role ? 1 : 0
+  count = local.has_ec2_role ? 1 : 0
 
   statement_id  = "AllowJudgebotEC2Invoke"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.proxy.function_name
-  principal     = aws_iam_role.ec2_client[0].arn
+  principal     = local.ec2_role_arn
 }
 
 resource "aws_lambda_permission" "additional_callers" {

@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (gitignored) or pass via -var. No secrets belong here.
+aws_region   = "us-east-1"
+name         = "judgebot-model-proxy"
+secret_name  = "judgebot/model-api-key"
+ec2_role_name = "judgebot-model-client"
+tags = {
+  Project     = "auto_judge"
+  Environment = "prod"
+  ManagedBy   = "terraform"
+}

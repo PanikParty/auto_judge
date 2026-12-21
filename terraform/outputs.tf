@@ -29,13 +29,13 @@ output "kms_key_arn" {
 }
 
 output "ec2_instance_profile_name" {
-  description = "Instance profile to attach to the auto_judge EC2 host (null if create_ec2_role=false)."
-  value       = var.create_ec2_role ? aws_iam_instance_profile.ec2_client[0].name : null
+  description = "Instance profile to attach to the auto_judge EC2 host (null if create_ec2_role=false and no existing profile supplied)."
+  value       = local.ec2_instance_profile_name != "" ? local.ec2_instance_profile_name : null
 }
 
 output "ec2_role_arn" {
-  description = "IAM role the EC2 host uses to invoke the proxy (null if create_ec2_role=false)."
-  value       = var.create_ec2_role ? aws_iam_role.ec2_client[0].arn : null
+  description = "IAM role the EC2 host uses to invoke the proxy."
+  value       = var.create_ec2_role ? aws_iam_role.ec2_client[0].arn : (var.ec2_role_arn != "" ? var.ec2_role_arn : null)
 }
 
 output "env_template" {

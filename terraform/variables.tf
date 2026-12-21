@@ -64,6 +64,23 @@ variable "model_allowlist" {
   }
 }
 
+variable "lambda_execution_role_arn" {
+  description = "Existing least-privilege Lambda execution role ARN. Required when create_lambda_role=false."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.lambda_execution_role_arn == "" || can(regex("^arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+", var.lambda_execution_role_arn))
+    error_message = "lambda_execution_role_arn must be empty or a valid IAM role ARN."
+  }
+}
+
+variable "create_lambda_role" {
+  description = "Create the Lambda execution role and its inline policy. Set false when roles are pre-provisioned by an IAM administrator."
+  type        = bool
+  default     = false
+}
+
 variable "create_ec2_role" {
   description = "Create an IAM role/instance profile for the auto_judge EC2 host, with permission to invoke only this proxy."
   type        = bool
@@ -78,6 +95,23 @@ variable "ec2_role_name" {
   validation {
     condition     = can(regex("^[a-zA-Z0-9+=,.@_-]{1,64}$", var.ec2_role_name))
     error_message = "ec2_role_name is not a valid IAM role name."
+  }
+}
+
+variable "ec2_instance_profile_name" {
+  description = "Existing EC2 instance profile to use when create_ec2_role=false."
+  type        = string
+  default     = ""
+}
+
+variable "ec2_role_arn" {
+  description = "Existing EC2 model-client role ARN to use when create_ec2_role=false."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.ec2_role_arn == "" || can(regex("^arn:[a-z0-9-]+:iam::[0-9]{12}:role/.+", var.ec2_role_arn))
+    error_message = "ec2_role_arn must be empty or a valid IAM role ARN."
   }
 }
 

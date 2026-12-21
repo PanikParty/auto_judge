@@ -9,6 +9,8 @@ data "aws_iam_policy_document" "lambda_assume" {
 }
 
 resource "aws_iam_role" "lambda" {
+  count = var.create_lambda_role ? 1 : 0
+
   name               = "${var.name}-execution"
   description        = "Lambda-only access to the auto_judge provider secret and KMS key"
   assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
@@ -46,8 +48,10 @@ data "aws_iam_policy_document" "lambda" {
 }
 
 resource "aws_iam_role_policy" "lambda" {
+  count = var.create_lambda_role ? 1 : 0
+
   name   = "${var.name}-execution"
-  role   = aws_iam_role.lambda.id
+  role   = aws_iam_role.lambda[0].id
   policy = data.aws_iam_policy_document.lambda.json
 }
 
