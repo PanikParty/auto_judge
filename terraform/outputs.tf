@@ -49,6 +49,10 @@ output "env_template" {
     JUDGEBOT_JUDGE_LAMBDA_FUNCTION=${aws_lambda_function.proxy.function_name}
     JUDGEBOT_CHAT_LAMBDA_REGION=${local.region}
     JUDGEBOT_JUDGE_LAMBDA_REGION=${local.region}
+    JUDGEBOT_CHAT_TIMEOUT=${var.lambda_timeout_seconds + 10}
+    JUDGEBOT_JUDGE_TIMEOUT=${var.lambda_timeout_seconds + 10}
+    JUDGEBOT_CHAT_LAMBDA_RETRIES=1
+    JUDGEBOT_JUDGE_LAMBDA_RETRIES=1
     AWS_REGION=${local.region}
   EOT
 }

@@ -15,8 +15,9 @@ ec2_role_name   = "judgebot-model-client"
 
 log_retention_days        = 14
 reserved_concurrency      = 2
-provider_timeout_seconds  = 30
-lambda_timeout_seconds    = 35
+provider_timeout_seconds  = 75
+lambda_timeout_seconds    = 170
+provider_retry_attempts   = 2
 secret_cache_ttl_seconds  = 300
 
 tags = {

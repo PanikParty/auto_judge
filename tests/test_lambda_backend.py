@@ -118,6 +118,59 @@ def test_lambda_backend_rejects_malformed_envelopes():
         backend.complete("s", [{"role": "user", "content": "x"}])
 
 
+def test_lambda_backend_retries_retryable_errors():
+    responses = [
+        httpx.Response(502, json={"message": "upstream_failure"}),
+        httpx.Response(200, json={
+            "statusCode": 200,
+            "body": json.dumps({
+                "model": "kimi-k3.1-pro",
+                "content": [{"type": "text", "text": "recovered"}],
+                "usage": {"input_tokens": 10, "output_tokens": 2},
+            }),
+        }),
+    ]
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return responses[len(seen) - 1]
+
+    backend = LambdaBackend(
+        model="kimi-k3.1-pro",
+        function_name="judgebot-model-proxy",
+        region="us-east-1",
+        credentials=AWSCredentials("a", "b"),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=1,
+        retry_backoff_seconds=0,
+    )
+    completion = backend.complete("s", [{"role": "user", "content": "x"}])
+    assert completion.text == "recovered"
+    assert len(seen) == 2
+
+
+def test_lambda_backend_does_not_retry_nonretryable_errors():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(403, json={"message": "not allowed"})
+
+    backend = LambdaBackend(
+        model="kimi-k3.1-pro",
+        function_name="judgebot-model-proxy",
+        region="us-east-1",
+        credentials=AWSCredentials("a", "b"),
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        max_retries=3,
+        retry_backoff_seconds=0,
+    )
+    with pytest.raises(LLMError, match="403"):
+        backend.complete("s", [{"role": "user", "content": "x"}])
+    assert len(seen) == 1
+
+
 def test_lambda_backend_requires_function_and_region():
     with pytest.raises(LLMError, match="function name"):
         LambdaBackend("m", "", "us-east-1", credentials=AWSCredentials("a", "b"))

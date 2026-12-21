@@ -167,6 +167,7 @@ def backend_from_env(prefix: str, default_model: str, fake: Responder | None = N
             region=os.environ.get(f"{prefix}_LAMBDA_REGION") or os.environ.get("AWS_REGION", ""),
             endpoint=os.environ.get(f"{prefix}_LAMBDA_ENDPOINT"),
             timeout=float(os.environ.get(f"{prefix}_TIMEOUT", "60")),
+            max_retries=int(os.environ.get(f"{prefix}_LAMBDA_RETRIES", "1")),
         )
     if provider == "fake":
         if fake is None:
