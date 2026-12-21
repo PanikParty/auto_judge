@@ -39,8 +39,15 @@ class ChatService:
         self.history_turns = history_turns
         self.top_k = top_k
 
+    # A message with fewer word tokens than this is treated as a follow-up
+    # ("and for satellites?") and is searched together with the previous question.
+    FOLLOW_UP_MAX_WORDS = 5
+
     def _retrieval_query(self, history: list[dict], user_text: str) -> str:
-        # Include the previous user message so follow-ups ("and for satellites?") retrieve well.
+        # Self-contained questions are searched on their own: prepending the previous
+        # question pulls its documents into every later turn of the session.
+        if len(re.findall(r"\w+", user_text)) >= self.FOLLOW_UP_MAX_WORDS:
+            return user_text
         prev = [m["content"] for m in history if m["role"] == "user"][-1:]
         return " ".join(prev + [user_text])
 

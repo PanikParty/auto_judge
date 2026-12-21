@@ -198,6 +198,28 @@ def _section(prompt: str, tag: str) -> str:
     return m.group(1) if m else ""
 
 
+# Words that describe the question rather than the subject matter it asks about.
+# The retriever's stopword list is intentionally small; this extra set keeps the
+# offline heuristic judge from calling a retrieval miss just because words like
+# "far", "apart", or "should" never appear in the knowledge base.
+_QUESTION_STOP = set(
+    "about after again against all also am an and any are as at be because been before "
+    "being below between both but by can could did do does doing down during each few for "
+    "from further had has have having he her here hers herself him himself his how i if in "
+    "into is it its itself just me more most my myself no nor not now of off on once only or "
+    "other our ours ourselves out over own same she should so some such than that the their "
+    "theirs them themselves then there these they this those through to too under until up "
+    "very was we were what when where which while who whom why will with you your yours "
+    "yourself yourselves far near nearby apart together away long short first last next later "
+    "please tell give want need would like".split()
+)
+
+
+def _question_terms(text: str) -> set[str]:
+    """Content terms for retrieval/answer coverage in the offline judge."""
+    return {t for t in tokenize(text) if t not in _QUESTION_STOP}
+
+
 def fake_judge_responder(system: str, messages: list[Message]) -> str:
     prompt = messages[0]["content"]
     question = _section(prompt, "user_question")
@@ -217,7 +239,8 @@ def fake_judge_responder(system: str, messages: list[Message]) -> str:
         return out(3, 5, 1, 5 if not docs_text else 3, 4, "no", 2, "out_of_scope",
                    "Question not covered by the documentation; the reply says so honestly.")
 
-    q, r, d = set(tokenize(question)), set(tokenize(reply)), set(tokenize(docs_text))
+    q = _question_terms(question)
+    r, d = set(tokenize(reply)), set(tokenize(docs_text))
     q_cov = len(q & r) / max(len(q), 1)
     q_in_docs = len(q & d) / max(len(q), 1)
     grounded = len(r & d) / max(len(r), 1)
