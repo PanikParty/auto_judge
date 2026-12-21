@@ -42,10 +42,21 @@ variable "secret_recovery_window_days" {
   }
 }
 
+variable "model_provider" {
+  description = "Model provider API: 'anthropic' or 'kimi' (Moonshot AI OpenAI-compatible)."
+  type        = string
+  default     = "kimi"
+
+  validation {
+    condition     = contains(["anthropic", "kimi"], var.model_provider)
+    error_message = "model_provider must be 'anthropic' or 'kimi'."
+  }
+}
+
 variable "model_allowlist" {
-  description = "Exact Anthropic model names the proxy may invoke."
+  description = "Exact provider model names the proxy may invoke."
   type        = list(string)
-  default     = ["claude-haiku-5-5", "claude-sonnet-5-5"]
+  default     = ["kimi-k2.6", "kimi-k2.7-code", "kimi-k3", "kimi-k3.1-pro"]
 
   validation {
     condition     = length(var.model_allowlist) > 0 && alltrue([for m in var.model_allowlist : can(regex("^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$", m))])

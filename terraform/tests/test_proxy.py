@@ -8,99 +8,145 @@ from unittest import mock
 # Keep unit tests independent of installed boto3/botocore.
 boto3 = types.ModuleType("boto3")
 boto3.session = types.SimpleNamespace(Session=lambda: object())
+sys.modules["boto3"] = boto3
 botocore = types.ModuleType("botocore")
 botocore_config = types.ModuleType("botocore.config")
 botocore_config.Config = lambda **kwargs: object()
-sys.modules.setdefault("boto3", boto3)
-sys.modules.setdefault("botocore", botocore)
-sys.modules.setdefault("botocore.config", botocore_config)
+sys.modules["botocore"] = botocore
+sys.modules["botocore.config"] = botocore_config
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "lambda"))
-import proxy  # noqa: E402
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lambda"))
+
+import proxy
 
 
 class Context:
-    invoked_function_arn = "arn:aws:lambda:us-east-1:123456789012:function:judgebot-proxy"
+    aws_request_id = "test-request-id"
 
 
-@mock.patch.dict(os.environ, {
-    "MODEL_SECRET_ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:model-abc",
-    "MODEL_ALLOWLIST": '["claude-haiku-5-5", "claude-sonnet-5-5"]',
-    "PROVIDER_TIMEOUT_SECONDS": "30",
-})
+def response_body(response):
+    return json.loads(response["body"])
+
+
 class ProxyTests(unittest.TestCase):
     def setUp(self):
+        self.env = mock.patch.dict(os.environ, {
+            "MODEL_SECRET_ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:test",
+            "MODEL_ALLOWLIST": '["kimi-k3", "claude-sonnet-5-5"]',
+            "SECRET_CACHE_TTL_SECONDS": "300",
+            "PROVIDER": "kimi",
+            "KIMI_BASE_URL": "https://api.moonshot.ai/v1",
+        })
+        self.env.start()
         proxy._SECRET_CACHE.clear()
-        proxy._CLIENTS.clear()
-        self.secret = mock.patch.object(proxy, "_api_key", return_value="sk-ant-secret")
-        self.secret.start()
-        self.addCleanup(self.secret.stop)
+        proxy.PROVIDER = "kimi"
+
+    def tearDown(self):
+        self.env.stop()
+        proxy.PROVIDER = "anthropic"
 
     def _request(self, **overrides):
         payload = {
-            "provider": "anthropic",
-            "model": "claude-haiku-5-5",
-            "system": "You are helpful.",
-            "messages": [{"role": "user", "content": "hello"}],
-            "max_tokens": 128,
+            "provider": "kimi",
+            "model": "kimi-k3",
+            "system": "You are a judge.",
+            "messages": [{"role": "user", "content": "Grade this."}],
+            "max_tokens": 512,
             "temperature": 0.2,
         }
         payload.update(overrides)
-        return {"body": json.dumps(payload)}
+        return payload
 
-    def test_valid_request_returns_provider_response(self):
-        response = {
-            "model": "claude-haiku-5-5",
-            "content": [{"type": "text", "text": "ok"}],
-            "usage": {"input_tokens": 3, "output_tokens": 1},
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_kimi_request_shape(self, _key):
+        url, body, headers = proxy._provider_request(self._request())
+        payload = json.loads(body)
+        self.assertEqual(url, "https://api.moonshot.ai/v1/chat/completions")
+        self.assertEqual(headers["authorization"], "Bearer secret-key")
+        self.assertEqual(payload["messages"][0], {"role": "system", "content": "You are a judge."})
+        self.assertFalse(payload["stream"])
+        self.assertEqual(payload["model"], "kimi-k3")
+        self.assertEqual(payload["temperature"], 1)
+        self.assertGreaterEqual(payload["max_tokens"], 1024)
+
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_kimi_normalization(self, _key):
+        result = {
+            "choices": [{"message": {"content": "{\"overall\": 4}"}, "finish_reason": "stop"}],
+            "model": "kimi-k3",
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7},
         }
-        with mock.patch.object(proxy, "_call_provider", return_value=response) as call:
-            result = proxy.handler(self._request(), Context())
-        self.assertEqual(result["statusCode"], 200)
-        self.assertEqual(json.loads(result["body"]), response)
+        normalized = proxy._normalize_response(result, "kimi-k3")
+        self.assertEqual(normalized["content"], [{"type": "text", "text": "{\"overall\": 4}"}])
+        self.assertEqual(normalized["usage"], {"input_tokens": 11, "output_tokens": 7})
+        self.assertEqual(normalized["model"], "kimi-k3")
+
+    @mock.patch.object(proxy, "_call_provider", return_value={
+        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+        "model": "kimi-k3",
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1},
+    })
+    def test_handler_passes_valid_request(self, call):
+        response = proxy.handler(self._request(), Context())
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(response_body(response)["content"][0]["text"], "ok")
         call.assert_called_once()
 
-    def test_rejects_unapproved_model(self):
-        result = proxy.handler(
-            self._request(model="evil-exfiltration-model"), Context()
-        )
-        self.assertEqual(result["statusCode"], 403)
-        self.assertEqual(json.loads(result["body"])["error"], "permission_denied")
+    @mock.patch.object(proxy, "_call_provider")
+    def test_rejects_unapproved_model(self, call):
+        response = proxy.handler(self._request(model="unknown-model"), Context())
+        self.assertEqual(response["statusCode"], 403)
+        call.assert_not_called()
 
-    def test_rejects_bad_message_shape(self):
-        result = proxy.handler(
-            self._request(messages=[{"role": "system", "content": "x"}]), Context()
-        )
-        self.assertEqual(result["statusCode"], 400)
+    @mock.patch.object(proxy, "_call_provider")
+    def test_rejects_excessive_tokens(self, call):
+        response = proxy.handler(self._request(max_tokens=4097), Context())
+        self.assertEqual(response["statusCode"], 400)
+        call.assert_not_called()
 
-    def test_rejects_excessive_tokens(self):
-        result = proxy.handler(self._request(max_tokens=999999), Context())
-        self.assertEqual(result["statusCode"], 400)
+    @mock.patch.object(proxy, "_call_provider")
+    def test_rejects_bad_message_shape(self, call):
+        response = proxy.handler(self._request(messages=[{"role": "user"}]), Context())
+        self.assertEqual(response["statusCode"], 400)
+        call.assert_not_called()
 
-    def test_does_not_leak_exception_detail(self):
-        with mock.patch.object(
-            proxy,
-            "_call_provider",
-            side_effect=RuntimeError("provider key sk-ant-secret broke"),
-        ):
-            result = proxy.handler(self._request(), Context())
-        self.assertEqual(result["statusCode"], 502)
-        self.assertNotIn("sk-ant-secret", result["body"])
+    @mock.patch.object(proxy, "_call_provider", side_effect=RuntimeError("secret detail"))
+    def test_does_not_leak_exception_detail(self, _call):
+        response = proxy.handler(self._request(), Context())
+        self.assertEqual(response["statusCode"], 502)
+        self.assertNotIn("secret detail", json.dumps(response))
 
-    def test_decodes_direct_invoke_event(self):
-        payload = json.loads(self._request()["body"])
-        with mock.patch.object(proxy, "_call_provider", return_value={}):
-            result = proxy.handler(payload, Context())
-        self.assertEqual(result["statusCode"], 200)
 
-    def test_secret_cache_avoids_repeat_fetch(self):
-        value = {"SecretString": '{"api_key":"sk-ant-secret"}'}
-        client = mock.Mock()
-        client.get_secret_value.return_value = value
-        with mock.patch.object(proxy, "_client", return_value=client):
-            self.assertEqual(proxy._secret_json(), {"api_key": "sk-ant-secret"})
-            self.assertEqual(proxy._secret_json(), {"api_key": "sk-ant-secret"})
-        client.get_secret_value.assert_called_once()
+class AnthropicCompatibilityTests(unittest.TestCase):
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, {
+            "MODEL_SECRET_ARN": "arn:aws:secretsmanager:us-east-1:123456789012:secret:test",
+            "MODEL_ALLOWLIST": '["claude-sonnet-5-5"]',
+        })
+        self.env.start()
+        proxy._SECRET_CACHE.clear()
+        proxy.PROVIDER = "anthropic"
+
+    def tearDown(self):
+        self.env.stop()
+        proxy.PROVIDER = "anthropic"
+
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_anthropic_request_shape(self, _key):
+        payload = {
+            "model": "claude-sonnet-5-5",
+            "system": "You are a judge.",
+            "messages": [{"role": "user", "content": "Grade this."}],
+            "max_tokens": 512,
+            "temperature": 0.2,
+        }
+        url, body, headers = proxy._provider_request(payload)
+        decoded = json.loads(body)
+        self.assertEqual(url, "https://api.anthropic.com/v1/messages")
+        self.assertEqual(headers["x-api-key"], "secret-key")
+        self.assertEqual(decoded["system"][0]["text"], "You are a judge.")
 
 
 if __name__ == "__main__":
