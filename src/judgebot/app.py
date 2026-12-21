@@ -63,11 +63,36 @@ class GradingWorker:
         self.c, self.interval_s = c, interval_s
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        # One grading pass at a time: the timer loop and "Grade now" must not
+        # grade the same turns twice or double the load on the model.
+        self._pass_lock = threading.Lock()
+        self.last_result: dict | None = None
 
     def run_once(self) -> dict:
-        swept = self.c.policy.sweep_idle()
-        res = self.c.judge.grade_pending()
-        return {**res, "sessions_closed_with_survey": len(swept)}
+        with self._pass_lock:
+            swept = self.c.policy.sweep_idle()
+            res = self.c.judge.grade_pending()
+            self.last_result = {**res, "sessions_closed_with_survey": len(swept)}
+            return self.last_result
+
+    @property
+    def busy(self) -> bool:
+        return self._pass_lock.locked()
+
+    def trigger(self) -> bool:
+        """Start a grading pass in the background. False if one is already running."""
+        if self.busy:
+            return False
+
+        def _run() -> None:
+            try:
+                r = self.run_once()
+                log.info("manual grading pass: %s", r)
+            except Exception:
+                log.exception("manual grading pass failed")
+
+        threading.Thread(target=_run, daemon=True, name="grader-manual").start()
+        return True
 
     def _loop(self) -> None:
         while not self._stop.wait(self.interval_s):
@@ -195,9 +220,21 @@ def create_app(c: Components | None = None, grade_interval_s: float = 60.0) -> F
             raise HTTPException(404, "message not found")
         return {"judgments": c.store.judgments_for(mid, RUBRIC_VERSION)}
 
-    @app.post("/api/admin/grade")
-    def grade_now() -> dict:
-        return worker.run_once()
+    @app.post("/api/admin/grade", status_code=202)
+    def grade_now(wait: bool = False) -> dict:
+        # Grading calls the judge model once per turn and can take minutes, longer
+        # than the CDN/proxy allows for a request. By default start it in the
+        # background and return at once; `?wait=true` keeps the blocking form for
+        # scripts and tests.
+        if wait:
+            return {"status": "done", **worker.run_once()}
+        started = worker.trigger()
+        return {"status": "started" if started else "already_running",
+                "last_result": worker.last_result}
+
+    @app.get("/api/admin/grade")
+    def grade_status() -> dict:
+        return {"running": worker.busy, "last_result": worker.last_result}
 
     @app.get("/api/report")
     def report(aggregate: Literal["worst", "last"] = "worst") -> dict:

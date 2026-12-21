@@ -37,12 +37,14 @@ With the AWS Lambda model-key broker (recommended for the EC2 deployment):
 ```bash
 export JUDGEBOT_CHAT_PROVIDER=lambda
 export JUDGEBOT_JUDGE_PROVIDER=lambda
-export JUDGEBOT_CHAT_MODEL=claude-haiku-5-5
-export JUDGEBOT_JUDGE_MODEL=claude-sonnet-5-5
+export JUDGEBOT_CHAT_MODEL=kimi-k2.6
+export JUDGEBOT_JUDGE_MODEL=kimi-k3.1-pro
 export JUDGEBOT_CHAT_LAMBDA_FUNCTION=judgebot-model-proxy
 export JUDGEBOT_JUDGE_LAMBDA_FUNCTION=judgebot-model-proxy
 export JUDGEBOT_CHAT_LAMBDA_REGION=us-east-1
 export JUDGEBOT_JUDGE_LAMBDA_REGION=us-east-1
+export JUDGEBOT_CHAT_TIMEOUT=180
+export JUDGEBOT_JUDGE_TIMEOUT=180
 judgebot serve
 ```
 
@@ -66,6 +68,7 @@ export JUDGEBOT_JUDGE_PROVIDER=anthropic         # chat and judge are configured
 | `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_FUNCTION` | | Lambda proxy function name |
 | `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_REGION` | | Lambda region; falls back to `AWS_REGION` |
 | `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_ENDPOINT` | | test-only endpoint override |
+| `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_RETRIES` | `1` | retry count for timeout/429/5xx responses |
 | `JUDGEBOT_{CHAT,JUDGE}_BASE_URL`, `_API_KEY`, `_TIMEOUT` | | direct-provider options |
 | `JUDGEBOT_DB` | `judgebot.db` | SQLite path |
 | `JUDGEBOT_KB_DIR` | bundled Beacon docs | folder of `.md` files |
@@ -96,7 +99,8 @@ judgebot show SESSION_ID                             transcript, traces, judgmen
 | POST | `/api/surveys/{id}/dismiss` | counts toward the cooldown |
 | GET | `/api/traces/{trace_id}` | spans for one turn |
 | GET | `/api/messages/{id}/judgments` | judge output for one reply |
-| POST | `/api/admin/grade` | run a grading pass now |
+| POST | `/api/admin/grade` | start a grading pass in the background (202); `?wait=true` runs it inline |
+| GET | `/api/admin/grade` | whether a grading pass is running, and the last result |
 | GET | `/api/report?aggregate=worst` | calibration report (JSON) |
 
 ## Reading the report

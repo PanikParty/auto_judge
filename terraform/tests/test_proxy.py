@@ -112,11 +112,60 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(response["statusCode"], 400)
         call.assert_not_called()
 
+    @mock.patch.object(proxy.urllib.request, "urlopen")
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_retries_timeout_then_succeeds(self, _key, urlopen):
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps({
+            "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+            "model": "kimi-k3",
+        }).encode()
+        urlopen.side_effect = [TimeoutError("timed out"), response]
+        with mock.patch.dict(os.environ, {"PROVIDER_RETRY_ATTEMPTS": "2", "PROVIDER_TIMEOUT_SECONDS": "1"}):
+            result = proxy._call_provider(self._request())
+        self.assertEqual(result["choices"][0]["message"]["content"], "ok")
+        self.assertEqual(urlopen.call_count, 2)
+
+    @mock.patch.object(proxy.urllib.request, "urlopen")
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_does_not_retry_client_error(self, _key, urlopen):
+        body = b'{"error":"bad request"}'
+        urlopen.side_effect = proxy.urllib.error.HTTPError(
+            "https://api.moonshot.ai/v1/chat/completions", 400, "Bad Request", {}, None
+        )
+        with mock.patch.dict(os.environ, {"PROVIDER_RETRY_ATTEMPTS": "2", "PROVIDER_TIMEOUT_SECONDS": "1"}):
+            with self.assertRaisesRegex(RuntimeError, "provider returned HTTP 400"):
+                proxy._call_provider(self._request())
+        self.assertEqual(urlopen.call_count, 1)
+
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_rejects_nonpositive_retry_attempts(self, _key):
+        with mock.patch.dict(os.environ, {"PROVIDER_RETRY_ATTEMPTS": "0"}):
+            with self.assertRaisesRegex(RuntimeError, "must be at least 1"):
+                proxy._call_provider(self._request())
+
     @mock.patch.object(proxy, "_call_provider", side_effect=RuntimeError("secret detail"))
     def test_does_not_leak_exception_detail(self, _call):
         response = proxy.handler(self._request(), Context())
         self.assertEqual(response["statusCode"], 502)
         self.assertNotIn("secret detail", json.dumps(response))
+
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_logs_provider_http_status_without_body(self, _key):
+        import io
+        import urllib.error
+
+        body = io.BytesIO(b'{"error": "rate limited, key secret-key"}')
+        err = urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, body)
+        with mock.patch.object(proxy.urllib.request, "urlopen", side_effect=err), \
+                self.assertLogs(proxy.log, level="ERROR") as logs:
+            response = proxy.handler(self._request(), Context())
+        self.assertEqual(response["statusCode"], 502)
+        line = "\n".join(logs.output)
+        self.assertIn("provider_status=429", line)
+        self.assertIn("model=kimi-k3", line)
+        self.assertNotIn("secret-key", line)
+        self.assertNotIn("rate limited", line)
 
 
 class AnthropicCompatibilityTests(unittest.TestCase):
