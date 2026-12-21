@@ -23,7 +23,7 @@ With no key set, both the chatbot and the judge use deterministic stand-ins
 (`FakeBackend`). The stand-in judge is a token-overlap heuristic, there only to
 exercise the pipeline; its agreement numbers say nothing about a real judge.
 
-## With real models
+With real models (direct provider):
 
 ```bash
 export ANTHROPIC_API_KEY=...
@@ -31,6 +31,24 @@ export JUDGEBOT_CHAT_MODEL=claude-haiku-5-5      # default
 export JUDGEBOT_JUDGE_MODEL=claude-sonnet-5-5    # default; use a stronger judge than chatbot
 judgebot serve
 ```
+
+With the AWS Lambda model-key broker (recommended for the EC2 deployment):
+
+```bash
+export JUDGEBOT_CHAT_PROVIDER=lambda
+export JUDGEBOT_JUDGE_PROVIDER=lambda
+export JUDGEBOT_CHAT_MODEL=claude-haiku-5-5
+export JUDGEBOT_JUDGE_MODEL=claude-sonnet-5-5
+export JUDGEBOT_CHAT_LAMBDA_FUNCTION=judgebot-model-proxy
+export JUDGEBOT_JUDGE_LAMBDA_FUNCTION=judgebot-model-proxy
+export JUDGEBOT_CHAT_LAMBDA_REGION=us-east-1
+export JUDGEBOT_JUDGE_LAMBDA_REGION=us-east-1
+judgebot serve
+```
+
+The Lambda backend signs requests with the EC2 instance role via IMDSv2. The
+provider key stays in Secrets Manager behind the Lambda. See `terraform/` for
+the repeatable KMS, Secrets Manager, Lambda, and IAM deployment.
 
 Local or OpenAI-compatible models (Ollama, vLLM, llama.cpp server, LM Studio):
 
@@ -43,9 +61,12 @@ export JUDGEBOT_JUDGE_PROVIDER=anthropic         # chat and judge are configured
 
 | Variable | Default | |
 |---|---|---|
-| `JUDGEBOT_{CHAT,JUDGE}_PROVIDER` | `anthropic` if key set, else `fake` | `anthropic` \| `openai` \| `fake` |
+| `JUDGEBOT_{CHAT,JUDGE}_PROVIDER` | `anthropic` if key set, else `fake` | `anthropic` \| `openai` \| `lambda` \| `fake` |
 | `JUDGEBOT_{CHAT,JUDGE}_MODEL` | `claude-haiku-5-5` / `claude-sonnet-5-5` | |
-| `JUDGEBOT_{CHAT,JUDGE}_BASE_URL`, `_API_KEY` | | |
+| `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_FUNCTION` | | Lambda proxy function name |
+| `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_REGION` | | Lambda region; falls back to `AWS_REGION` |
+| `JUDGEBOT_{CHAT,JUDGE}_LAMBDA_ENDPOINT` | | test-only endpoint override |
+| `JUDGEBOT_{CHAT,JUDGE}_BASE_URL`, `_API_KEY`, `_TIMEOUT` | | direct-provider options |
 | `JUDGEBOT_DB` | `judgebot.db` | SQLite path |
 | `JUDGEBOT_KB_DIR` | bundled Beacon docs | folder of `.md` files |
 | `JUDGEBOT_SURVEY_EVERY` | `3` | assistant turns between surveys |

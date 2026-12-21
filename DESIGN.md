@@ -37,7 +37,8 @@ user ──────►│ sessions · messages · survey prompts · response
 |---|---|
 | `store.py` | SQLite schema and queries. One file, no ORM. |
 | `tracing.py` | `Tracer` records spans (kind, name, input, output, latency, tokens, error) per turn, nested by `parent_id`. |
-| `llm.py` | `LLMBackend` protocol; `AnthropicBackend`, `OpenAICompatBackend` (Ollama, vLLM, llama.cpp server, OpenAI), `FakeBackend` (deterministic, offline). |
+| `llm.py` | `LLMBackend` protocol and env-based backend selection: Anthropic, OpenAI-compatible, Lambda proxy, and deterministic fake. |
+| `lambda_backend.py` | Dependency-light SigV4 Lambda client; uses EC2 instance-role credentials via IMDSv2 or standard AWS environment credentials. |
 | `kb.py` | Tiny knowledge base + keyword retriever, so traces contain a retrieval step the judge can check groundedness against. |
 | `chatbot.py` | `ChatService.reply()`: load history → retrieve → generate, all traced. |
 | `judge.py` | Rubric, prompt, JSON parsing with one repair retry, per-turn grading, batch grading of ungraded turns. |
@@ -135,6 +136,11 @@ Chat and judge can use different backends and models (`JUDGEBOT_CHAT_*`,
 `JUDGEBOT_JUDGE_*` env vars). Using a stronger model for the judge than for the
 chatbot is the usual setup. `FakeBackend` makes the whole system runnable and
 testable with no API key.
+
+For the AWS deployment, `terraform/` defines a Lambda model proxy. The EC2
+host gets only `lambda:InvokeFunction`; the Lambda execution role alone can
+read the provider secret from Secrets Manager and use its KMS key. The
+provider key is never present on EC2 or in Terraform state.
 
 ## Not in scope (yet)
 

@@ -4,6 +4,7 @@
   rubric is long and identical across calls, so caching cuts judge cost).
 - OpenAICompatBackend: any /v1/chat/completions server (Ollama, vLLM,
   llama.cpp server, LM Studio, OpenAI).
+- LambdaBackend: signed invocation of the auto_judge AWS model proxy.
 - FakeBackend: deterministic, offline; takes a responder function.
 """
 
@@ -140,8 +141,10 @@ class FakeBackend:
 def backend_from_env(prefix: str, default_model: str, fake: Responder | None = None) -> LLMBackend:
     """Build a backend from env vars:
 
-    {prefix}_PROVIDER = anthropic | openai | fake   (default: anthropic if key set, else fake)
+    {prefix}_PROVIDER = anthropic | openai | lambda | fake
     {prefix}_MODEL, {prefix}_BASE_URL, {prefix}_API_KEY
+    {prefix}_LAMBDA_FUNCTION, {prefix}_LAMBDA_REGION,
+    {prefix}_LAMBDA_ENDPOINT, {prefix}_TIMEOUT
     """
     provider = os.environ.get(f"{prefix}_PROVIDER")
     if provider is None:
@@ -155,6 +158,15 @@ def backend_from_env(prefix: str, default_model: str, fake: Responder | None = N
     if provider == "openai":
         return OpenAICompatBackend(
             model=model, base_url=base_url or "http://localhost:11434/v1", api_key=api_key
+        )
+    if provider == "lambda":
+        from .lambda_backend import LambdaBackend
+        return LambdaBackend(
+            model=model,
+            function_name=os.environ.get(f"{prefix}_LAMBDA_FUNCTION", ""),
+            region=os.environ.get(f"{prefix}_LAMBDA_REGION") or os.environ.get("AWS_REGION", ""),
+            endpoint=os.environ.get(f"{prefix}_LAMBDA_ENDPOINT"),
+            timeout=float(os.environ.get(f"{prefix}_TIMEOUT", "60")),
         )
     if provider == "fake":
         if fake is None:

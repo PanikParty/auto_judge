@@ -1,0 +1,21 @@
+# Copy this file to terraform.tfvars (gitignored) or pass variables via CLI.
+# Do not put API keys in any .tfvars file.
+name   = "judgebot-model-proxy"
+aws_region = "us-east-1"
+model_allowlist = [
+  "claude-haiku-5-5",
+  "claude-sonnet-5-5",
+]
+
+# Optional existing IAM roles that should be allowed to invoke the proxy.
+# They must also have an identity policy granting lambda:InvokeFunction.
+additional_caller_role_arns = []
+
+# Keep this boundary in the same account as the auto_judge host where possible.
+create_ec2_role = true
+ec2_role_name   = "judgebot-model-client"
+
+tags = {
+  Environment = "production"
+  Project     = "auto_judge"
+}
