@@ -150,6 +150,23 @@ class ProxyTests(unittest.TestCase):
         self.assertEqual(response["statusCode"], 502)
         self.assertNotIn("secret detail", json.dumps(response))
 
+    @mock.patch.object(proxy, "_api_key", return_value="secret-key")
+    def test_logs_provider_http_status_without_body(self, _key):
+        import io
+        import urllib.error
+
+        body = io.BytesIO(b'{"error": "rate limited, key secret-key"}')
+        err = urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, body)
+        with mock.patch.object(proxy.urllib.request, "urlopen", side_effect=err), \
+                self.assertLogs(proxy.log, level="ERROR") as logs:
+            response = proxy.handler(self._request(), Context())
+        self.assertEqual(response["statusCode"], 502)
+        line = "\n".join(logs.output)
+        self.assertIn("provider_status=429", line)
+        self.assertIn("model=kimi-k3", line)
+        self.assertNotIn("secret-key", line)
+        self.assertNotIn("rate limited", line)
+
 
 class AnthropicCompatibilityTests(unittest.TestCase):
     def setUp(self):
