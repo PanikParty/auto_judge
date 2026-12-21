@@ -1,7 +1,12 @@
+"""Support Kimi (Moonshot AI, OpenAI-compatible) alongside Anthropic.
+
+The Lambda proxy defaults to Anthropic but can be configured for Kimi by
+setting PROVIDER=kimi. Kimi's chat completions API follows the OpenAI
+shape, so the request/response transformation is isolated here.
+"""
 from __future__ import annotations
 
 import json
-import logging
 import os
 import time
 import urllib.error
@@ -11,12 +16,16 @@ from typing import Any
 import boto3
 from botocore.config import Config
 
-log = logging.getLogger()
+log = __import__('logging').getLogger()
 log.setLevel(os.environ.get("LOG_LEVEL", "INFO"))
 
 _SESSION = boto3.session.Session()
 _CLIENTS: dict[str, Any] = {}
 _SECRET_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+PROVIDER = os.environ.get("PROVIDER", "anthropic").lower()
+KIMI_BASE_URL = os.environ.get("KIMI_BASE_URL", "https://api.moonshot.ai/v1").rstrip("/")
+ANTHROPIC_URL = os.environ.get("ANTHROPIC_URL", "https://api.anthropic.com/v1/messages")
 
 
 def _client(name: str):
@@ -105,10 +114,8 @@ def _validate(payload: Any) -> dict[str, Any]:
     if not all(isinstance(m, dict) and isinstance(m.get("role"), str) and
                isinstance(m.get("content"), str) for m in messages):
         raise ValueError("each message must contain string role and content")
-    if any(m["role"] not in {"user", "assistant"} for m in messages):
-        raise ValueError("message role must be user or assistant")
-    if payload.get("provider", "anthropic") != "anthropic":
-        raise ValueError("unsupported provider")
+    if any(m["role"] not in {"user", "assistant", "system"} for m in messages):
+        raise ValueError("message role must be user, assistant, or system")
     if "system" not in payload:
         payload["system"] = ""
     if not isinstance(payload["system"], str):
@@ -123,11 +130,10 @@ def _validate(payload: Any) -> dict[str, Any]:
     return payload
 
 
-def _provider_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, str]]:
-    max_tokens = payload["max_tokens"]
+def _anthropic_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, str]]:
     body = {
         "model": payload["model"],
-        "max_tokens": max_tokens,
+        "max_tokens": payload["max_tokens"],
         "temperature": payload.get("temperature", 0.2),
         "system": [
             {
@@ -136,15 +142,15 @@ def _provider_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, st
                 "cache_control": {"type": "ephemeral"},
             }
         ],
-        "messages": payload["messages"],
+        "messages": [m for m in payload["messages"] if m["role"] != "system"],
     }
-    if not isinstance(body["temperature"], (int, float)) or isinstance(body["temperature"], bool):
+    temperature = body["temperature"]
+    if not isinstance(temperature, (int, float)) or isinstance(temperature, bool):
         raise ValueError("temperature must be numeric")
-    if not 0 <= float(body["temperature"]) <= 1:
+    if not 0 <= float(temperature) <= 1:
         raise ValueError("temperature must be between 0 and 1")
-    timeout = float(os.environ.get("PROVIDER_TIMEOUT_SECONDS", "30"))
     return (
-        "https://api.anthropic.com/v1/messages",
+        ANTHROPIC_URL,
         json.dumps(body, separators=(",", ":")).encode(),
         {
             "x-api-key": _api_key(),
@@ -156,6 +162,42 @@ def _provider_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, st
     )
 
 
+def _kimi_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, str]]:
+    messages = []
+    if payload["system"]:
+        messages.append({"role": "system", "content": payload["system"]})
+    messages.extend(payload["messages"])
+    # Kimi's current models require temperature=1 and expose reasoning
+    # before the final answer. Use the provider default rather than the
+    # Anthropic-oriented 0.2 default, and reserve enough tokens for reasoning
+    # plus the actual answer/judge JSON.
+    body = {
+        "model": payload["model"],
+        "max_tokens": max(int(payload["max_tokens"]), 1024),
+        "temperature": 1,
+        "messages": messages,
+        "stream": False,
+    }
+    return (
+        KIMI_BASE_URL + "/chat/completions",
+        json.dumps(body, separators=(",", ":")).encode(),
+        {
+            "authorization": "Bearer " + _api_key(),
+            "content-type": "application/json",
+            "accept": "application/json",
+            "user-agent": "judgebot-lambda-proxy/1.0",
+        },
+    )
+
+
+def _provider_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, str]]:
+    if PROVIDER == "anthropic":
+        return _anthropic_request(payload)
+    if PROVIDER == "kimi":
+        return _kimi_request(payload)
+    raise ValueError(f"unsupported provider: {PROVIDER!r}")
+
+
 def _call_provider(payload: dict[str, Any]) -> dict[str, Any]:
     url, data, headers = _provider_request(payload)
     timeout = float(os.environ.get("PROVIDER_TIMEOUT_SECONDS", "30"))
@@ -164,14 +206,40 @@ def _call_provider(payload: dict[str, Any]) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
-        # Do not retain or log the provider response body; it can contain
-        # account-specific operational details.
         raise RuntimeError(f"provider returned HTTP {exc.code}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError("provider request failed") from exc
     if not isinstance(result, dict):
         raise RuntimeError("provider returned a non-object response")
     return result
+
+
+def _normalize_response(result: dict[str, Any], model: str) -> dict[str, Any]:
+    """Convert an OpenAI-style chat completion to Anthropic-style content.
+
+    Kimi returns choices[0].message.content plus usage fields named
+    prompt_tokens/completion_tokens. The application's Lambda backend
+    expects Anthropic's content blocks and input_tokens/output_tokens.
+    """
+    if PROVIDER == "anthropic":
+        return result
+    choices = result.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError("provider response has no choices")
+    message = choices[0].get("message", {}) if isinstance(choices[0], dict) else {}
+    text = message.get("content", "")
+    if not isinstance(text, str):
+        raise RuntimeError("provider returned non-text content")
+    usage = result.get("usage") or {}
+    return {
+        "content": [{"type": "text", "text": text}],
+        "model": result.get("model", model),
+        "usage": {
+            "input_tokens": usage.get("prompt_tokens"),
+            "output_tokens": usage.get("completion_tokens"),
+        },
+        "stop_reason": choices[0].get("finish_reason"),
+    }
 
 
 def handler(event: Any, context: Any) -> dict[str, Any]:
@@ -198,6 +266,7 @@ def handler(event: Any, context: Any) -> dict[str, Any]:
 
     try:
         result = _call_provider(request)
+        normalized = _normalize_response(result, request["model"])
     except Exception as exc:
         # Do not log provider response bodies, request payloads, or secret
         # material. Request ID plus exception type is enough to correlate
@@ -206,4 +275,4 @@ def handler(event: Any, context: Any) -> dict[str, Any]:
         log.error("model proxy request failed request_id=%s error_type=%s",
                   request_id, type(exc).__name__)
         return _json_response(502, {"error": "upstream_failure", "message": "model proxy request failed"})
-    return _json_response(200, result)
+    return _json_response(200, normalized)

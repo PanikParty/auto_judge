@@ -78,7 +78,7 @@ data "archive_file" "proxy" {
 
 resource "aws_lambda_function" "proxy" {
   function_name    = var.name
-  description      = "Auto-judge Anthropic proxy; provider key remains in Secrets Manager"
+  description      = "Auto-judge model proxy; provider key remains in Secrets Manager"
   role             = aws_iam_role.lambda.arn
   runtime          = "python3.12"
   handler          = "proxy.handler"
@@ -94,6 +94,8 @@ resource "aws_lambda_function" "proxy" {
     variables = {
       MODEL_SECRET_ARN            = aws_secretsmanager_secret.model.arn
       SECRET_JSON_KEY             = "api_key"
+      PROVIDER                    = var.model_provider
+      KIMI_BASE_URL               = "https://api.moonshot.ai/v1"
       MODEL_ALLOWLIST             = jsonencode(var.model_allowlist)
       PROVIDER_TIMEOUT_SECONDS    = tostring(var.provider_timeout_seconds)
       SECRET_CACHE_TTL_SECONDS    = tostring(var.secret_cache_ttl_seconds)
