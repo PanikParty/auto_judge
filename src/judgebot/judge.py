@@ -176,8 +176,8 @@ class Judge:
         self.store.add_judgment(row)
         return row
 
-    def grade_pending(self, limit: int = 100) -> dict[str, int]:
-        todo = self.store.ungraded_assistant_messages(RUBRIC_VERSION, limit)
+    def grade_pending(self, limit: int = 100, max_attempts: int | None = 3) -> dict[str, int]:
+        todo = self.store.ungraded_assistant_messages(RUBRIC_VERSION, limit, max_attempts)
         ok = failed = 0
         for m in todo:
             r = self.grade_message(m["id"])

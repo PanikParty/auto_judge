@@ -199,17 +199,23 @@ class LambdaBackend:
         timeout: float = 60.0,
         credentials: AWSCredentials | None = None,
         client: httpx.Client | None = None,
+        max_retries: int = 1,
+        retry_backoff_seconds: float = 0.25,
     ):
         if not function_name:
             raise LLMError("Lambda function name is not set")
         if not region:
             raise LLMError("Lambda region is not set")
+        if not 0 <= max_retries <= 3:
+            raise LLMError("Lambda max_retries must be between 0 and 3")
         self.model = model
         self.function_name = function_name
         self.region = region
         self.endpoint = endpoint
         self.timeout = timeout
         self.credentials = credentials
+        self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
         self.metadata_credentials = InstanceMetadataCredentials()
         self.client = client or httpx.Client(timeout=timeout)
 
@@ -240,17 +246,32 @@ class LambdaBackend:
             credentials=self._credentials(),
             region=self.region,
         )
-        try:
-            response = self.client.post(url, content=body, headers=headers)
-        except httpx.HTTPError as exc:
-            raise LLMError("Lambda model proxy request failed") from exc
-        if response.status_code >= 400:
+        retryable_statuses = {429, 500, 502, 503, 504}
+        last_error: LLMError | None = None
+        for attempt in range(self.max_retries + 1):
             try:
-                detail = response.json()
-            except ValueError:
-                detail = {}
-            message = detail.get("errorMessage") or detail.get("message") or response.text[:500]
-            raise LLMError(f"Lambda model proxy {response.status_code}: {message}")
+                response = self.client.post(url, content=body, headers=headers)
+            except httpx.HTTPError as exc:
+                last_error = LLMError("Lambda model proxy request failed")
+                last_error.__cause__ = exc
+            else:
+                if response.status_code >= 400:
+                    try:
+                        detail = response.json()
+                    except ValueError:
+                        detail = {}
+                    message = detail.get("errorMessage") or detail.get("message") or response.text[:500]
+                    last_error = LLMError(f"Lambda model proxy {response.status_code}: {message}")
+                else:
+                    return self._parse_response(response)
+                if response.status_code not in retryable_statuses:
+                    raise last_error
+            if attempt < self.max_retries:
+                time.sleep(self.retry_backoff_seconds * (2 ** attempt))
+        assert last_error is not None
+        raise last_error
+
+    def _parse_response(self, response: httpx.Response) -> Completion:
         try:
             envelope = response.json()
         except ValueError as exc:

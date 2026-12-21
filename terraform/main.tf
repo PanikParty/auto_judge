@@ -92,6 +92,7 @@ resource "aws_lambda_function" "proxy" {
       KIMI_BASE_URL               = "https://api.moonshot.ai/v1"
       MODEL_ALLOWLIST             = jsonencode(var.model_allowlist)
       PROVIDER_TIMEOUT_SECONDS    = tostring(var.provider_timeout_seconds)
+      PROVIDER_RETRY_ATTEMPTS     = tostring(var.provider_retry_attempts)
       SECRET_CACHE_TTL_SECONDS    = tostring(var.secret_cache_ttl_seconds)
       MAX_INPUT_CHARS             = tostring(var.max_input_chars)
       MAX_MESSAGES                = tostring(var.max_messages)
@@ -107,8 +108,8 @@ resource "aws_lambda_function" "proxy" {
 
   lifecycle {
     precondition {
-      condition     = var.lambda_timeout_seconds >= var.provider_timeout_seconds + 5
-      error_message = "lambda_timeout_seconds must be at least provider_timeout_seconds + 5."
+      condition     = var.lambda_timeout_seconds >= (var.provider_timeout_seconds * var.provider_retry_attempts) + 5
+      error_message = "lambda_timeout_seconds must cover all provider attempts plus five seconds."
     }
   }
 }

@@ -150,9 +150,9 @@ variable "max_messages" {
 }
 
 variable "lambda_timeout_seconds" {
-  description = "Lambda timeout. Must exceed the provider request timeout."
+  description = "Lambda timeout. Must exceed one provider timeout plus any retry time."
   type        = number
-  default     = 35
+  default     = 170
 
   validation {
     condition     = var.lambda_timeout_seconds >= 5 && var.lambda_timeout_seconds <= 300
@@ -161,13 +161,24 @@ variable "lambda_timeout_seconds" {
 }
 
 variable "provider_timeout_seconds" {
-  description = "Maximum time the Lambda waits for the model provider."
+  description = "Maximum time the Lambda waits for each model-provider attempt."
   type        = number
-  default     = 30
+  default     = 75
 
   validation {
     condition     = var.provider_timeout_seconds >= 2 && var.provider_timeout_seconds <= 120
     error_message = "provider_timeout_seconds must be between 2 and 120."
+  }
+}
+
+variable "provider_retry_attempts" {
+  description = "Total attempts for provider timeouts, rate limits, and transient 5xx responses."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.provider_retry_attempts >= 1 && var.provider_retry_attempts <= 3
+    error_message = "provider_retry_attempts must be between 1 and 3."
   }
 }
 

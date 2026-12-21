@@ -201,17 +201,38 @@ def _provider_request(payload: dict[str, Any]) -> tuple[str, bytes, dict[str, st
 def _call_provider(payload: dict[str, Any]) -> dict[str, Any]:
     url, data, headers = _provider_request(payload)
     timeout = float(os.environ.get("PROVIDER_TIMEOUT_SECONDS", "30"))
-    request = urllib.request.Request(url, data=data, headers=headers, method="POST")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode())
-    except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"provider returned HTTP {exc.code}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError("provider request failed") from exc
-    if not isinstance(result, dict):
-        raise RuntimeError("provider returned a non-object response")
-    return result
+    retry_attempts = int(os.environ.get("PROVIDER_RETRY_ATTEMPTS", "1"))
+    if retry_attempts < 1:
+        raise RuntimeError("PROVIDER_RETRY_ATTEMPTS must be at least 1")
+    retry_statuses = {429, 500, 502, 503, 504}
+    last_error: Exception | None = None
+
+    for attempt in range(retry_attempts):
+        request = urllib.request.Request(url, data=data, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                result = json.loads(response.read().decode())
+            if not isinstance(result, dict):
+                raise RuntimeError("provider returned a non-object response")
+            return result
+        except urllib.error.HTTPError as exc:
+            # Do not retry authentication, authorization, allowlist, or other
+            # client errors; only rate limiting and transient upstream errors.
+            # The HTTP status is safe to log and distinguishes 400 from 429.
+            err = RuntimeError(f"provider returned HTTP {exc.code}")
+            err.provider_status = exc.code  # type: ignore[attr-defined]
+            if exc.code not in retry_statuses:
+                raise err from exc
+            last_error = err
+            last_error.__cause__ = exc
+        except (urllib.error.URLError, TimeoutError) as exc:
+            last_error = RuntimeError("provider request failed")
+            last_error.__cause__ = exc
+        if attempt + 1 < retry_attempts:
+            time.sleep(min(0.5 * (2 ** attempt), 2.0))
+
+    assert last_error is not None
+    raise last_error
 
 
 def _normalize_response(result: dict[str, Any], model: str) -> dict[str, Any]:
@@ -271,8 +292,11 @@ def handler(event: Any, context: Any) -> dict[str, Any]:
         # Do not log provider response bodies, request payloads, or secret
         # material. Request ID plus exception type is enough to correlate
         # with Lambda/CloudWatch telemetry without retaining sensitive text.
+        # The provider's HTTP status (e.g. 400 vs 429) is not sensitive and is
+        # what tells a bad request apart from rate limiting.
         request_id = getattr(context, "aws_request_id", "unknown")
-        log.error("model proxy request failed request_id=%s error_type=%s",
-                  request_id, type(exc).__name__)
+        log.error("model proxy request failed request_id=%s error_type=%s provider_status=%s model=%s",
+                  request_id, type(exc).__name__, getattr(exc, "provider_status", "-"),
+                  request.get("model", "-"))
         return _json_response(502, {"error": "upstream_failure", "message": "model proxy request failed"})
     return _json_response(200, normalized)

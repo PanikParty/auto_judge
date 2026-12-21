@@ -34,8 +34,8 @@ def test_full_flow_over_http(client, components):
     assert client.post(f"/api/surveys/{survey['id']}/response",
                        json={"answered": "yes", "rating": 5}).status_code == 409
 
-    g = client.post("/api/admin/grade").json()
-    assert g["graded"] == 3
+    g = client.post("/api/admin/grade?wait=true").json()
+    assert g["status"] == "done" and g["graded"] == 3
     j = client.get(f"/api/messages/{body['reply']['id']}/judgments").json()["judgments"]
     assert j and j[0]["rubric_version"] == "v1"
 

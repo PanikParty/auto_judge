@@ -34,7 +34,8 @@ installation, DNS, or the model provider account.
 - Terraform >= 1.5
 - AWS credentials for the target account, with permission to manage KMS,
   Secrets Manager metadata, Lambda, IAM roles/policies, and CloudWatch Logs.
-- An existing Anthropic API key, held outside Terraform.
+- An existing Anthropic or Kimi (Moonshot AI) API key, held outside
+  Terraform.
 
 The module uses the AWS provider with an explicit `aws_region` variable. The
 region is deliberately not left to ambient shell configuration.
@@ -71,7 +72,7 @@ shell history or this repository):
 
 ```sh
 install -m 600 /dev/null ./provider-key.txt
-# Put the raw Anthropic API key into provider-key.txt with an editor.
+# Put the raw Anthropic or Kimi API key into provider-key.txt with an editor.
 KEY="$(tr -d '\r\n' < ./provider-key.txt)"
 export KEY
 SECRET_JSON="$(python3 -c 'import json, os; print(json.dumps({"api_key": os.environ["KEY"]}))')"

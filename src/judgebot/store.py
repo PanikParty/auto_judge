@@ -268,13 +268,29 @@ class Store:
                 j,
             )
 
-    def ungraded_assistant_messages(self, rubric_version: str, limit: int = 100) -> list[dict]:
-        return self.all(
+    def ungraded_assistant_messages(
+        self, rubric_version: str, limit: int = 100, max_attempts: int | None = None,
+    ) -> list[dict]:
+        """Assistant messages with no successful judgment.
+
+        With `max_attempts`, messages that already failed that many times are left
+        out, so a turn the judge cannot grade is not retried on every pass.
+        """
+        sql = (
             "SELECT m.* FROM messages m WHERE m.role='assistant' AND NOT EXISTS ("
             " SELECT 1 FROM judgments j WHERE j.message_id = m.id AND j.rubric_version = ?"
-            " AND j.error IS NULL) ORDER BY m.created_at LIMIT ?",
-            (rubric_version, limit),
+            " AND j.error IS NULL)"
         )
+        params: list[Any] = [rubric_version]
+        if max_attempts is not None:
+            sql += (
+                " AND (SELECT COUNT(*) FROM judgments f WHERE f.message_id = m.id"
+                " AND f.rubric_version = ? AND f.error IS NOT NULL) < ?"
+            )
+            params += [rubric_version, max_attempts]
+        sql += " ORDER BY m.created_at LIMIT ?"
+        params.append(limit)
+        return self.all(sql, tuple(params))
 
     def judgments_for(self, message_id: str, rubric_version: str) -> list[dict[str, Any]]:
         rows = self.all(
