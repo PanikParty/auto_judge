@@ -169,7 +169,8 @@ $("endSession").onclick = async () => {
 
 $("gradeNow").onclick = async () => {
   const r = await api("/api/admin/grade", {});
-  setStatus(`Judge graded ${r.graded} turn(s)` + (r.failed ? `, ${r.failed} failed` : "") + ".");
+  setStatus(r.status === "started" ? "Grading started in the background. Open a turn's trace in a minute to see its judgment."
+                                   : "A grading pass is already running.");
 };
 
 $("composer").onsubmit = async (e) => {

@@ -206,7 +206,9 @@ def _call_provider(payload: dict[str, Any]) -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             result = json.loads(response.read().decode())
     except urllib.error.HTTPError as exc:
-        raise RuntimeError(f"provider returned HTTP {exc.code}") from exc
+        err = RuntimeError(f"provider returned HTTP {exc.code}")
+        err.provider_status = exc.code  # type: ignore[attr-defined]
+        raise err from exc
     except urllib.error.URLError as exc:
         raise RuntimeError("provider request failed") from exc
     if not isinstance(result, dict):
@@ -271,8 +273,11 @@ def handler(event: Any, context: Any) -> dict[str, Any]:
         # Do not log provider response bodies, request payloads, or secret
         # material. Request ID plus exception type is enough to correlate
         # with Lambda/CloudWatch telemetry without retaining sensitive text.
+        # The provider's HTTP status (e.g. 400 vs 429) is not sensitive and is
+        # what tells a bad request apart from rate limiting.
         request_id = getattr(context, "aws_request_id", "unknown")
-        log.error("model proxy request failed request_id=%s error_type=%s",
-                  request_id, type(exc).__name__)
+        log.error("model proxy request failed request_id=%s error_type=%s provider_status=%s model=%s",
+                  request_id, type(exc).__name__, getattr(exc, "provider_status", "-"),
+                  request.get("model", "-"))
         return _json_response(502, {"error": "upstream_failure", "message": "model proxy request failed"})
     return _json_response(200, normalized)

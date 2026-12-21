@@ -96,7 +96,8 @@ judgebot show SESSION_ID                             transcript, traces, judgmen
 | POST | `/api/surveys/{id}/dismiss` | counts toward the cooldown |
 | GET | `/api/traces/{trace_id}` | spans for one turn |
 | GET | `/api/messages/{id}/judgments` | judge output for one reply |
-| POST | `/api/admin/grade` | run a grading pass now |
+| POST | `/api/admin/grade` | start a grading pass in the background (202); `?wait=true` runs it inline |
+| GET | `/api/admin/grade` | whether a grading pass is running, and the last result |
 | GET | `/api/report?aggregate=worst` | calibration report (JSON) |
 
 ## Reading the report
